@@ -1,0 +1,89 @@
+name: Build Sky Agent APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform
+        run: flutter create --platforms=android --org com.example --project-name sky_agent .
+
+      - name: Install native Android source and configure manifest
+        shell: bash
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/example/sky_agent
+          mkdir -p android/app/src/main/res/xml
+          cp android_src/app/src/main/kotlin/com/example/sky_agent/*.kt android/app/src/main/kotlin/com/example/sky_agent/
+          cp android_src/app/src/main/res/xml/sky_agent_accessibility.xml android/app/src/main/res/xml/
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          s = s.replace("<application", '<application')
+          s = s.replace("</application>", '''
+                  <service
+                      android:name=".SkyAccessibilityService"
+                      android:label="Sky Agent"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/sky_agent_accessibility" />
+                  </service>
+              </application>''')
+          s = s.replace("</manifest>", '''
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+              </queries>
+          </manifest>''')
+          p.write_text(s)
+          strings = Path("android/app/src/main/res/values/strings.xml")
+          if strings.exists():
+              t = strings.read_text()
+              t = t.replace("</resources>", '    <string name="accessibility_service_description">يسمح لـ Sky Agent بتنفيذ الأوامر التي توافق عليها داخل الهاتف.</string>\\n</resources>')
+              strings.write_text(t)
+          else:
+              strings.parent.mkdir(parents=True, exist_ok=True)
+              strings.write_text('''<resources><string name="accessibility_service_description">يسمح لـ Sky Agent بتنفيذ الأوامر التي توافق عليها داخل الهاتف.</string></resources>''')
+          PY
+          rm -rf test
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-agent-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
